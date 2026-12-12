@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Switcher · 账号切换</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' fill='%23000'/%3E%3Cpath d='M5 9h12l-3-3M19 15H7l3 3' stroke='%23fff' stroke-width='2' fill='none'/%3E%3C/svg%3E"
+    />
+    <script>
+      // 首屏前确定主题，避免闪烁（?theme=light|dark 可强制指定）
+      (function () {
+        var forced = new URLSearchParams(location.search).get('theme')
+        var saved = localStorage.getItem('switcher-theme')
+        var theme =
+          forced === 'light' || forced === 'dark'
+            ? forced
+            : saved === 'light' || saved === 'dark'
+              ? saved
+              : window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light'
+        document.documentElement.dataset.theme = theme
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

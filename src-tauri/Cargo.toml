@@ -1,0 +1,32 @@
+[package]
+name = "switcher"
+version = "0.1.0"
+description = "Switcher — account switcher UI shell"
+authors = ["Himpq"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "switcher_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+base64 = "0.22"
+tokio = { version = "1", features = ["net", "io-util", "time", "rt-multi-thread"] }
+sha2 = "0.11"
+url = "2"
+getrandom = "0.4"
+ring = "0.17"
+ruzstd = "0.7"

@@ -1,0 +1,23 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-release/
+src-tauri/target/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+*.tmp
+
+# Local workspace notes
+.workbuddy/
+.preview/
+
+# Compiled binaries & archives
+*.exe
+*.dll
+*.pdb
+*.zip
