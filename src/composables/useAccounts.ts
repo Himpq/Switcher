@@ -41,6 +41,38 @@ const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const DEMO_EMAILS = ['new.dev@outlook.com', 'hello@hey.com', 'ops@infra.sh', 'qa@team.io']
 let demoSeq = 0
 
+const cachingAvatars = new Set<string>()
+const failedAvatarCache = new Set<string>()
+
+function warmRemoteAvatars(list: Account[]) {
+  if (!isTauri) return
+  for (const acc of list) {
+    const raw = acc.avatar?.trim()
+    if (!raw || !/^https?:\/\//i.test(raw)) continue
+    const key = `${acc.id}|${raw}`
+    if (cachingAvatars.has(key) || failedAvatarCache.has(key)) continue
+    cachingAvatars.add(key)
+    backend
+      .cacheAvatar(acc.id)
+      .then((dataUrl) => {
+        if (dataUrl && dataUrl.startsWith('data:')) {
+          const target = accounts.find((a) => a.id === acc.id)
+          if (target && target.avatar?.trim() === raw) {
+            target.avatar = dataUrl
+          }
+        } else {
+          failedAvatarCache.add(key)
+        }
+      })
+      .catch(() => {
+        failedAvatarCache.add(key)
+      })
+      .finally(() => {
+        cachingAvatars.delete(key)
+      })
+  }
+}
+
 function applyAccounts(list: Account[]) {
   accounts.splice(0, accounts.length, ...list)
   for (const platform of ALL_PLATFORMS) {
@@ -49,6 +81,7 @@ function applyAccounts(list: Account[]) {
       .reduce((max, a) => Math.max(max, a.syncedAt), 0)
     if (latest > 0) lastSync.value[platform] = latest
   }
+  warmRemoteAvatars(list)
 }
 
 let starting: Promise<void> | null = null

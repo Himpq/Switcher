@@ -49,6 +49,7 @@ export const backend = {
   renameAccount: (id: string, alias: string) =>
     call<Account[]>('rename_account', { id, alias }),
   setAvatar: (id: string, avatar: string) => call<Account[]>('set_avatar', { id, avatar }),
+  cacheAvatar: (id: string) => call<string | null>('cache_avatar', { id }),
   setAccountProxy: (id: string, proxy: string) =>
     call<Account[]>('set_account_proxy', { id, proxy }),
   removeAccount: (id: string) => call<Account[]>('remove_account', { id }),

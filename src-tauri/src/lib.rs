@@ -206,6 +206,7 @@ pub fn run() {
             vault::save_account_note,
             commands::rename_account,
             commands::set_avatar,
+            commands::cache_avatar,
             commands::set_account_proxy,
             commands::remove_account,
             commands::reauth_account,

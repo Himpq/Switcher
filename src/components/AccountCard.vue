@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { isTauri } from '../services/backend'
 import AppIcon from './AppIcon.vue'
 import AppModal from './AppModal.vue'
 import NoteCard from './NoteCard.vue'
@@ -57,11 +58,23 @@ const avatarDraft = ref('')
 const proxyDraft = ref('')
 const avatarBroken = ref(false)
 
+watch(
+  () => props.account.avatar,
+  () => {
+    avatarBroken.value = false
+  }
+)
+
 const isExpired = computed(() => props.account.status === 'expired')
 const isNoPlan = computed(() => props.account.status === 'no_plan')
 
 /** 有自定义头像且未加载失败时才显示图片，否则回退到首字母 */
-const showAvatar = computed(() => !!props.account.avatar && !avatarBroken.value && !hideAvatar.value)
+const showAvatar = computed(() => {
+  const src = props.account.avatar?.trim()
+  if (!src || avatarBroken.value || hideAvatar.value) return false
+  if (isTauri && /^https?:\/\//i.test(src)) return false
+  return true
+})
 
 const initial = computed(() => (hideAvatar.value ? '•' : props.account.email.charAt(0).toUpperCase()))
 

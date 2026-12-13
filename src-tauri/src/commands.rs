@@ -131,6 +131,58 @@ fn upsert_account_meta(
     store::save_meta(platform, email, &meta)
 }
 
+const MAX_AVATAR_BYTES: usize = 4 * 1024 * 1024;
+
+fn is_remote_url(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// 通过代理客户端拉取远程头像并转为 `data:` URL，避免 WebView2 绕过应用代理直连失败。
+async fn fetch_avatar_as_data_url(client: &reqwest::Client, url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if !is_remote_url(trimmed) {
+        return None;
+    }
+
+    let resp = client.get(trimmed).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if !content_type.is_empty() && !content_type.starts_with("image/") {
+        return None;
+    }
+
+    if let Some(len) = resp.content_length() {
+        if len as usize > MAX_AVATAR_BYTES {
+            return None;
+        }
+    }
+
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
+        return None;
+    }
+
+    let mime = if content_type.starts_with("image/") {
+        content_type
+    } else {
+        "image/jpeg".to_string()
+    };
+
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Some(format!("data:{mime};base64,{encoded}"))
+}
+
 async fn ensure_google_avatar(
     client: &reqwest::Client,
     platform: Platform,
@@ -161,7 +213,8 @@ async fn ensure_google_avatar(
     }
 
     if let Some(url) = picture.filter(|s| !s.trim().is_empty()) {
-        meta.avatar = Some(url);
+        let cached = fetch_avatar_as_data_url(client, &url).await.unwrap_or(url);
+        meta.avatar = Some(cached);
         let _ = store::save_meta(platform, email, &meta);
     }
 }
@@ -629,6 +682,34 @@ pub fn set_avatar(id: String, avatar: String) -> Result<Vec<Account>, String> {
     };
     store::save_meta(platform, &email, &meta)?;
     Ok(load_all_accounts())
+}
+
+#[tauri::command]
+pub async fn cache_avatar(id: String) -> Result<Option<String>, String> {
+    let (platform, email) = model::parse_account_id(&id)?;
+    let Some(meta) = store::load_meta(platform, &email) else {
+        return Ok(None);
+    };
+    let Some(raw) = meta.avatar.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if !is_remote_url(raw) {
+        return Ok(Some(raw.to_string()));
+    }
+
+    let client = account_client(platform, &email)?;
+    let Some(data_url) = fetch_avatar_as_data_url(&client, raw).await else {
+        return Ok(None);
+    };
+
+    if let Some(mut latest) = store::load_meta(platform, &email) {
+        if latest.avatar.as_deref().map(str::trim) == Some(raw) {
+            latest.avatar = Some(data_url.clone());
+            let _ = store::save_meta(platform, &email, &latest);
+        }
+    }
+
+    Ok(Some(data_url))
 }
 
 #[tauri::command]
