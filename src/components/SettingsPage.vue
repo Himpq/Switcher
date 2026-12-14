@@ -35,7 +35,8 @@ const draft = reactive<AppConfig>({
   antigravity: { path: '', args: '' },
   codex: { path: '', args: '' },
   qoder: { path: '', args: '' },
-  workbuddy: { path: '', args: '' }
+  workbuddy: { path: '', args: '' },
+  colab: { path: '', args: '' }
 })
 
 const referencedProjects = [
@@ -115,6 +116,16 @@ const platformSections: PlatformSectionMeta[] = [
     argsTitle: '启动参数',
     argsDesc: '切换并启动 WorkBuddy 时附加的命令行参数',
     argsPlaceholder: '可选'
+  },
+  {
+    id: 'colab',
+    label: 'Colab',
+    icon: 'colab',
+    pathTitle: 'Colab 启动路径',
+    pathDesc: 'Colab 切号默认写入 Windows 凭据管理器供 colab CLI 使用，无需配置启动路径',
+    argsTitle: '启动参数',
+    argsDesc: '可选的附加命令行参数',
+    argsPlaceholder: '可选'
   }
 ]
 
@@ -130,6 +141,8 @@ function syncDraft(cfg: AppConfig) {
   draft.qoder.args = cfg.qoder?.args ?? ''
   draft.workbuddy.path = cfg.workbuddy?.path ?? ''
   draft.workbuddy.args = cfg.workbuddy?.args ?? ''
+  draft.colab.path = cfg.colab?.path ?? ''
+  draft.colab.args = cfg.colab?.args ?? ''
 }
 
 onMounted(async () => {
@@ -170,6 +183,10 @@ async function onSaveConfig(showToast = true) {
       workbuddy: {
         path: draft.workbuddy.path.trim(),
         args: draft.workbuddy.args.trim()
+      },
+      colab: {
+        path: draft.colab.path.trim(),
+        args: draft.colab.args.trim()
       }
     })
     syncDraft(saved)
@@ -215,6 +232,10 @@ async function onToggleAutostart() {
       workbuddy: {
         path: draft.workbuddy.path.trim(),
         args: draft.workbuddy.args.trim()
+      },
+      colab: {
+        path: draft.colab.path.trim(),
+        args: draft.colab.args.trim()
       }
     })
     syncDraft(saved)

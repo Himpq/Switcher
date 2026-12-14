@@ -18,7 +18,8 @@ function defaultAppConfig(): AppConfig {
     antigravity: { path: '', args: '' },
     codex: { path: '', args: '' },
     qoder: { path: '', args: '' },
-    workbuddy: { path: '', args: '' }
+    workbuddy: { path: '', args: '' },
+    colab: { path: '', args: '' }
   }
 }
 
@@ -59,6 +60,10 @@ function loadLocalConfig(): AppConfig {
         workbuddy: {
           path: parsed.workbuddy?.path ?? '',
           args: parsed.workbuddy?.args ?? ''
+        },
+        colab: {
+          path: parsed.colab?.path ?? '',
+          args: parsed.colab?.args ?? ''
         }
       }
     }

@@ -32,6 +32,14 @@ export const PLATFORMS: PlatformMeta[] = [
     authPath: 'workbuddy-desktop.info',
     client: 'WorkBuddy',
     refreshMinutes: 5
+  },
+  {
+    id: 'colab',
+    name: 'Colab',
+    icon: 'colab',
+    authPath: 'Windows 凭据管理器 (google-colab-cli)',
+    client: 'Colab',
+    refreshMinutes: 5
   }
 ]
 
@@ -161,6 +169,29 @@ export function createMockAccounts(): Account[] {
         { id: 'm3', name: 'Gemini 3 Pro', remaining: 0, resetAt: now + 21 * MIN },
         { id: 'm4', name: 'GPT-OSS 120B', remaining: 30, resetAt: now + 2 * DAY + 4 * HOUR }
       ]
+    },
+
+    /* ---------------- Colab ---------------- */
+    {
+      id: 'cb-1',
+      platform: 'colab',
+      email: 'gpu-main@gmail.com',
+      alias: '主力池',
+      plan: 'Pro+',
+      status: 'ok',
+      isCurrent: true,
+      syncedAt: ago(1 * MIN),
+      quotas: [{ id: 'cu_balance', label: '计算单元', remaining: 76, resetAt: null, valueText: '380.50 CU · 1.96/hr · 1 实例' }]
+    },
+    {
+      id: 'cb-2',
+      platform: 'colab',
+      email: 'gpu-spare@gmail.com',
+      plan: 'Pro',
+      status: 'ok',
+      isCurrent: false,
+      syncedAt: ago(3 * MIN),
+      quotas: [{ id: 'cu_balance', label: '计算单元', remaining: 94, resetAt: null, valueText: '94.20 CU · 0.00/hr · 0 实例' }]
     }
   ]
 }

@@ -728,59 +728,302 @@ fn parse_cycle_end(v: Option<&Value>) -> Option<i64> {
 
 use chrono::TimeZone;
 
-pub async fn fetch_usage(
+pub struct CheckinOutcome {
+    pub already_checked_in: bool,
+    pub message: String,
+    pub streak_days: Option<i64>,
+    pub reward_points: Option<i64>,
+}
+
+fn build_authed_post(
     client: &reqwest::Client,
     cred: &Value,
-) -> Result<Snapshot, ApiError> {
+    url: String,
+) -> Result<reqwest::RequestBuilder, ApiError> {
     let tok = access_token(cred)
         .ok_or_else(|| ApiError::Unauthorized("WorkBuddy 缺少 access_token".to_string()))?;
     let uid = non_empty_str(cred.get("uid"));
     let eid = non_empty_str(cred.get("enterprise_id"));
     let dom = non_empty_str(cred.get("domain"));
 
-    let build_post = |url: String| {
-        let mut req = client
-            .post(url)
-            .header(reqwest::header::USER_AGENT, BROWSER_UA)
-            .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {tok}"))
-            .header(reqwest::header::CONTENT_TYPE, "application/json");
-        if let Some(u) = &uid {
-            req = req.header("X-User-Id", u);
+    let mut req = client
+        .post(url)
+        .header(reqwest::header::USER_AGENT, BROWSER_UA)
+        .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {tok}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json");
+    if let Some(u) = &uid {
+        req = req.header("X-User-Id", u);
+    }
+    if let Some(e) = &eid {
+        req = req.header("X-Enterprise-Id", e).header("X-Tenant-Id", e);
+    }
+    if let Some(d) = &dom {
+        req = req.header("X-Domain", d);
+    }
+    Ok(req)
+}
+
+fn find_bool_field(body: &Value, keys: &[&str]) -> Option<bool> {
+    let candidates = [
+        body.get("data").and_then(|d| d.get("data")),
+        body.get("data"),
+        Some(body),
+    ];
+    for obj in candidates.into_iter().flatten() {
+        for key in keys {
+            if let Some(val) = obj.get(*key).and_then(Value::as_bool) {
+                return Some(val);
+            }
         }
-        if let Some(e) = &eid {
-            req = req.header("X-Enterprise-Id", e).header("X-Tenant-Id", e);
+    }
+    None
+}
+
+fn find_i64_field(body: &Value, keys: &[&str]) -> Option<i64> {
+    let candidates = [
+        body.get("data").and_then(|d| d.get("data")),
+        body.get("data"),
+        Some(body),
+    ];
+    for obj in candidates.into_iter().flatten() {
+        for key in keys {
+            if let Some(v) = obj.get(*key) {
+                if let Some(n) = v.as_i64() {
+                    return Some(n);
+                }
+                if let Some(s) = v.as_str() {
+                    if let Ok(n) = s.trim().parse::<i64>() {
+                        return Some(n);
+                    }
+                }
+            }
         }
-        if let Some(d) = &dom {
-            req = req.header("X-Domain", d);
+    }
+    None
+}
+
+fn extract_api_code_msg(body: &Value) -> (Option<i64>, String) {
+    let code = body.get("code").and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+    });
+    let msg = body
+        .get("message")
+        .or_else(|| body.get("msg"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    (code, msg)
+}
+
+fn check_http_status(status: StatusCode, text: &str, action: &str) -> Result<(), ApiError> {
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(ApiError::Unauthorized(format!("401 {text}")));
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(ApiError::Other(format!("{action}请求过于频繁 (429)，请稍后再试")));
+    }
+    if status == StatusCode::FORBIDDEN {
+        return Err(ApiError::Other(format!(
+            "{action}被拒绝 (403)，可能触发风控或协议已变动"
+        )));
+    }
+    if !status.is_success() {
+        return Err(ApiError::Other(format!(
+            "{action}失败 ({status}) {}",
+            text.chars().take(200).collect::<String>()
+        )));
+    }
+    Ok(())
+}
+
+/// 手动执行一次 WorkBuddy 每日签到：先查状态保持幂等，未签才调用签到接口。
+pub async fn daily_checkin(
+    client: &reqwest::Client,
+    cred: &Value,
+) -> Result<CheckinOutcome, ApiError> {
+    // 1. 先查询当日签到状态，已签则直接返回，避免重复提交触发风控
+    let status_res = build_authed_post(
+        client,
+        cred,
+        format!("{ENDPOINT}/v2/billing/meter/checkin-activity-status"),
+    )?
+    .json(&json!({}))
+    .send()
+    .await
+    .map_err(|e| ApiError::Other(format!("查询 WorkBuddy 签到状态失败: {e}")))?;
+
+    let status_http = status_res.status();
+    let status_text = status_res.text().await.unwrap_or_default();
+    check_http_status(status_http, &status_text, "查询签到状态")?;
+
+    let status_body: Value = serde_json::from_str(&status_text)
+        .map_err(|e| ApiError::Other(format!("解析签到状态响应失败: {e}")))?;
+    let (status_code, status_msg) = extract_api_code_msg(&status_body);
+    if let Some(code) = status_code {
+        if code == 401 || status_msg.to_ascii_lowercase().contains("unauthorized") {
+            return Err(ApiError::Unauthorized(format!("code={code} {status_msg}")));
         }
-        req
+        if code != 0 && code != 200 {
+            return Err(ApiError::Other(format!(
+                "查询签到状态失败 (code={code}): {status_msg}"
+            )));
+        }
+    }
+
+    let streak_days = find_i64_field(
+        &status_body,
+        &[
+            "streakDays",
+            "streak",
+            "continuousDays",
+            "consecutiveDays",
+            "checkinDays",
+        ],
+    );
+    let already_signed = find_bool_field(
+        &status_body,
+        &[
+            "todayCheckedIn",
+            "hasCheckedIn",
+            "isCheckedIn",
+            "checkedIn",
+            "todaySigned",
+            "signedIn",
+        ],
+    )
+    .unwrap_or(false);
+
+    if already_signed {
+        let message = match streak_days {
+            Some(days) if days > 0 => format!("今日已签到（连登 {days} 天）"),
+            _ => "今日已签到".to_string(),
+        };
+        return Ok(CheckinOutcome {
+            already_checked_in: true,
+            message,
+            streak_days,
+            reward_points: None,
+        });
+    }
+
+    // 2. 执行每日签到
+    let checkin_res = build_authed_post(
+        client,
+        cred,
+        format!("{ENDPOINT}/v2/billing/meter/daily-checkin"),
+    )?
+    .json(&json!({}))
+    .send()
+    .await
+    .map_err(|e| ApiError::Other(format!("请求 WorkBuddy 签到接口失败: {e}")))?;
+
+    let checkin_http = checkin_res.status();
+    let checkin_text = checkin_res.text().await.unwrap_or_default();
+    check_http_status(checkin_http, &checkin_text, "签到")?;
+
+    let body: Value = serde_json::from_str(&checkin_text)
+        .map_err(|e| ApiError::Other(format!("解析签到响应失败: {e}")))?;
+    let (code, msg) = extract_api_code_msg(&body);
+    let lower_msg = msg.to_ascii_lowercase();
+
+    let is_duplicate = code == Some(10001)
+        || msg.contains("已签到")
+        || msg.contains("已经签到")
+        || lower_msg.contains("already");
+
+    if is_duplicate {
+        let message = match streak_days {
+            Some(days) if days > 0 => format!("今日已签到（连登 {days} 天）"),
+            _ => "今日已签到".to_string(),
+        };
+        return Ok(CheckinOutcome {
+            already_checked_in: true,
+            message,
+            streak_days,
+            reward_points: None,
+        });
+    }
+
+    if let Some(c) = code {
+        if c == 401 || lower_msg.contains("unauthorized") {
+            return Err(ApiError::Unauthorized(format!("code={c} {msg}")));
+        }
+        if c != 0 && c != 200 {
+            return Err(ApiError::Other(format!("签到失败 (code={c}): {msg}")));
+        }
+    }
+
+    let final_streak = find_i64_field(
+        &body,
+        &[
+            "streakDays",
+            "streak",
+            "continuousDays",
+            "consecutiveDays",
+            "checkinDays",
+        ],
+    )
+    .or(streak_days);
+    let reward_points = find_i64_field(
+        &body,
+        &[
+            "rewardPoints",
+            "points",
+            "credit",
+            "credits",
+            "reward",
+            "amount",
+        ],
+    );
+
+    let message = match (reward_points, final_streak) {
+        (Some(pts), Some(days)) if pts > 0 && days > 0 => {
+            format!("签到成功，+{pts} 积分（连登 {days} 天）")
+        }
+        (Some(pts), _) if pts > 0 => format!("签到成功，+{pts} 积分"),
+        (_, Some(days)) if days > 0 => format!("签到成功（连登 {days} 天）"),
+        _ => "签到成功".to_string(),
     };
+
+    Ok(CheckinOutcome {
+        already_checked_in: false,
+        message,
+        streak_days: final_streak,
+        reward_points,
+    })
+}
+
+pub async fn fetch_usage(
+    client: &reqwest::Client,
+    cred: &Value,
+) -> Result<Snapshot, ApiError> {
+    let build_post = |url: String| build_authed_post(client, cred, url);
 
     // 1. Payment type
     let mut plan = String::new();
-    if let Ok(res) = build_post(format!("{ENDPOINT}/v2/billing/meter/get-payment-type"))
-        .json(&json!({}))
-        .send()
-        .await
-    {
-        if let Ok(v) = res.json::<Value>().await {
-            let ptype = v
-                .get("data")
-                .and_then(|d| d.as_str().or_else(|| d.get("paymentType").and_then(Value::as_str)));
-            if let Some(raw) = ptype.map(str::trim).filter(|s| !s.is_empty()) {
-                plan = match raw.to_ascii_lowercase().as_str() {
-                    "free" => "Free".to_string(),
-                    "pro" => "Pro".to_string(),
-                    "enterprise" => "Enterprise".to_string(),
-                    _ => raw.to_string(),
-                };
+    if let Ok(req) = build_post(format!("{ENDPOINT}/v2/billing/meter/get-payment-type")) {
+        if let Ok(res) = req.json(&json!({})).send().await {
+            if let Ok(v) = res.json::<Value>().await {
+                let ptype = v
+                    .get("data")
+                    .and_then(|d| d.as_str().or_else(|| d.get("paymentType").and_then(Value::as_str)));
+                if let Some(raw) = ptype.map(str::trim).filter(|s| !s.is_empty()) {
+                    plan = match raw.to_ascii_lowercase().as_str() {
+                        "free" => "Free".to_string(),
+                        "pro" => "Pro".to_string(),
+                        "enterprise" => "Enterprise".to_string(),
+                        _ => raw.to_string(),
+                    };
+                }
             }
         }
     }
 
     // 2. User resource packages
-    let res = build_post(format!("{ENDPOINT}/v2/billing/meter/get-user-resource"))
+    let res = build_post(format!("{ENDPOINT}/v2/billing/meter/get-user-resource"))?
         .json(&json!({
             "PageNumber": 1,
             "PageSize": 100,

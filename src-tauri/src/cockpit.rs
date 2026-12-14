@@ -359,6 +359,7 @@ pub fn collect_from_dir(root: &Path) -> Result<Vec<ImportedEntry>, String> {
             Platform::Antigravity => 1,
             Platform::Qoder => 2,
             Platform::Workbuddy => 3,
+            Platform::Colab => 4,
         };
         let map_key = (p_key, item.email.to_ascii_lowercase());
         deduped
@@ -388,6 +389,7 @@ pub fn import_deduped() -> Result<(Vec<(Platform, String)>, usize), String> {
     let mut existing_cx = existing_set(Platform::Codex);
     let mut existing_qd = existing_set(Platform::Qoder);
     let mut existing_wb = existing_set(Platform::Workbuddy);
+    let mut existing_cb = existing_set(Platform::Colab);
 
     let mut imported = Vec::new();
     let mut skipped = 0usize;
@@ -399,6 +401,7 @@ pub fn import_deduped() -> Result<(Vec<(Platform, String)>, usize), String> {
             Platform::Codex => &mut existing_cx,
             Platform::Qoder => &mut existing_qd,
             Platform::Workbuddy => &mut existing_wb,
+            Platform::Colab => &mut existing_cb,
         };
 
         if existing.contains(&email_lower) {

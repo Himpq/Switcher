@@ -13,7 +13,7 @@ import { useToast } from '../composables/useToast'
 const props = defineProps<{
   account: Account
   now: number
-  busy?: 'switch' | 'launch' | 'refresh' | 'reauth' | null
+  busy?: 'switch' | 'launch' | 'refresh' | 'reauth' | 'checkin' | null
 }>()
 
 const noteOpen = ref(false)
@@ -21,6 +21,7 @@ const emit = defineEmits<{
   (e: 'switch', id: string): void
   (e: 'launch', id: string): void
   (e: 'refresh', id: string): void
+  (e: 'checkin', id: string): void
   (e: 'reauth', id: string): void
   (e: 'rename', id: string, alias: string): void
   (e: 'avatar', id: string, avatar: string): void
@@ -67,6 +68,10 @@ watch(
 
 const isExpired = computed(() => props.account.status === 'expired')
 const isNoPlan = computed(() => props.account.status === 'no_plan')
+const isColab = computed(() => props.account.platform === 'colab')
+const colabSummary = computed(
+  () => props.account.quotas[0]?.valueText || (props.account.quotas[0]?.remaining != null ? `${props.account.quotas[0].remaining}%` : '—')
+)
 
 /** 有自定义头像且未加载失败时才显示图片，否则回退到首字母 */
 const showAvatar = computed(() => {
@@ -79,7 +84,7 @@ const showAvatar = computed(() => {
 const initial = computed(() => (hideAvatar.value ? '•' : props.account.email.charAt(0).toUpperCase()))
 
 /** 同步超过 10 分钟才显示时间，平常不占位置 */
-const isStale = computed(() => props.now - props.account.syncedAt > 10 * 60_000)
+const isStale = computed(() => props.account.syncedAt > 0 && props.now - props.account.syncedAt > 10 * 60_000)
 
 function isClaudePool(m: ModelQuota) {
   const key = `${m.id} ${m.name}`.toLowerCase()
@@ -192,9 +197,9 @@ onMounted(() => document.addEventListener('mousedown', onDocPointer))
 onBeforeUnmount(() => document.removeEventListener('mousedown', onDocPointer))
 
 /* ---------- 操作 ---------- */
-const emitAction = emit as (event: 'switch' | 'launch' | 'refresh' | 'reauth', id: string) => void
+const emitAction = emit as (event: 'switch' | 'launch' | 'refresh' | 'reauth' | 'checkin', id: string) => void
 
-function run(kind: 'switch' | 'launch' | 'refresh' | 'reauth') {
+function run(kind: 'switch' | 'launch' | 'refresh' | 'reauth' | 'checkin') {
   if (props.busy) return
   emitAction(kind, props.account.id)
 }
@@ -280,9 +285,9 @@ async function copyEmail() {
 <template>
   <section
     class="card"
-    :class="{ current: account.isCurrent, expired: isExpired }"
+    :class="{ current: account.isCurrent, expired: isExpired, compact: isColab }"
     :aria-label="hideEmail ? undefined : account.email"
-    @contextmenu.prevent="noteOpen = true"
+    @contextmenu.prevent="!isColab && (noteOpen = true)"
   >
     <NoteCard v-if="noteOpen" :id="account.id" :email="account.email" @close="noteOpen = false" />
     <header class="head">
@@ -311,6 +316,42 @@ async function copyEmail() {
       <span v-else-if="isNoPlan" class="badge muted">无套餐</span>
     </header>
 
+    <div v-if="isColab" class="compact-body">
+      <div class="compact-stat mono" :title="isExpired ? '授权已失效，重新授权后恢复' : colabSummary">
+        <template v-if="isExpired">授权已失效，重新授权后恢复</template>
+        <template v-else>{{ colabSummary }}</template>
+      </div>
+      <div class="compact-actions">
+        <button v-if="isExpired" class="btn solid sm" :disabled="busy !== null" @click="run('reauth')">
+          <AppIcon name="key-round" :size="11" :class="{ spin: busy === 'reauth' }" />
+          {{ busy === 'reauth' ? '授权中…' : '重新授权' }}
+        </button>
+        <button v-else-if="!account.isCurrent" class="btn solid sm" :disabled="busy !== null" @click="run('switch')">
+          <AppIcon
+            :name="busy === 'switch' ? 'refresh-cw' : 'arrow-left-right'"
+            :size="11"
+            :class="{ spin: busy === 'switch' }"
+          />
+          {{ busy === 'switch' ? '切换中…' : '切换' }}
+        </button>
+        <span v-else class="active-pill mono">当前激活</span>
+        <span class="spacer" />
+        <button
+          class="icon-btn"
+          title="刷新配额"
+          aria-label="刷新配额"
+          :disabled="isExpired || busy !== null"
+          @click="run('refresh')"
+        >
+          <AppIcon name="refresh-cw" :size="13" :class="{ spin: busy === 'refresh' }" />
+        </button>
+        <button ref="moreBtn" class="icon-btn" title="更多" aria-label="更多" @click="toggleMenu">
+          <AppIcon name="more-horizontal" :size="13" />
+        </button>
+      </div>
+    </div>
+
+    <template v-else>
     <div class="card-body">
       <div v-if="isExpired" class="notice">
         <AppIcon name="triangle-alert" :size="13" />
@@ -416,6 +457,21 @@ async function copyEmail() {
       <span class="spacer" />
 
       <button
+        v-if="account.platform === 'workbuddy'"
+        class="icon-btn"
+        title="每日签到"
+        aria-label="每日签到"
+        :disabled="isExpired || busy !== null"
+        @click="run('checkin')"
+      >
+        <AppIcon
+          :name="busy === 'checkin' ? 'refresh-cw' : 'check'"
+          :size="13"
+          :class="{ spin: busy === 'checkin' }"
+        />
+      </button>
+
+      <button
         class="icon-btn"
         title="刷新配额"
         aria-label="刷新配额"
@@ -428,6 +484,7 @@ async function copyEmail() {
         <AppIcon name="more-horizontal" :size="13" />
       </button>
     </footer>
+    </template>
 
     <!-- 更多菜单 -->
     <Teleport to="body">
@@ -551,6 +608,52 @@ async function copyEmail() {
 
 .card.expired {
   border-style: dashed;
+}
+
+.card.compact {
+  height: auto;
+}
+
+.compact-body {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--inner-rule);
+}
+
+.compact-stat {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+
+.card.expired .compact-stat {
+  color: var(--danger, #e5534b);
+}
+
+.compact-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn.sm {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.active-pill {
+  padding: 0 6px;
+  font-size: 10px;
+  color: var(--current);
 }
 
 .head {

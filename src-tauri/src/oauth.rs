@@ -96,7 +96,7 @@ pub async fn refresh(
         .map_err(|e| GoogleRefreshError::Network(format!("令牌响应解析失败: {e}")))
 }
 
-async fn parse_google_token_response(
+pub(crate) async fn parse_google_token_response(
     res: reqwest::Response,
     err_prefix: &str,
 ) -> Result<RefreshResponse, String> {
@@ -216,7 +216,7 @@ fn random_b64(len: usize) -> Result<String, String> {
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf))
 }
 
-fn pkce_pair() -> Result<(String, String, String), String> {
+pub(crate) fn pkce_pair() -> Result<(String, String, String), String> {
     let verifier = random_b64(32)?;
     let digest = Sha256::digest(verifier.as_bytes());
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
@@ -347,7 +347,7 @@ async fn write_http_response(
     let _ = stream.flush().await;
 }
 
-async fn wait_oauth_callback(
+pub(crate) async fn wait_oauth_callback(
     listeners: Vec<TcpListener>,
     expected_path: &str,
     expected_state: &str,

@@ -2,6 +2,10 @@ import type {
   Account,
   AccountNote,
   AppConfig,
+  CheckinResult,
+  ColabAssignResult,
+  ColabKeepaliveResult,
+  ColabRuntime,
   OAuthSession,
   PlatformId,
   TokenStatsResponse
@@ -40,6 +44,14 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 
 export const backend = {
   listAccounts: () => call<Account[]>('list_accounts'),
+  listColabRuntimes: () => call<ColabRuntime[]>('list_colab_runtimes'),
+  assignColabRuntime: (id: string, accelerator: string, highRam: boolean) =>
+    call<ColabAssignResult>('assign_colab_runtime', { id, accelerator, highRam }),
+  unassignColabRuntime: (id: string, endpoint: string) =>
+    call<void>('unassign_colab_runtime', { id, endpoint }),
+  keepaliveColabRuntime: (id: string, endpoint: string) =>
+    call<ColabKeepaliveResult>('keepalive_colab_runtime', { id, endpoint }),
+  checkinWorkbuddy: (id: string) => call<CheckinResult>('checkin_workbuddy', { id }),
   refreshAccount: (id: string) => call<Account[]>('refresh_account', { id }),
   refreshPlatform: (platform: PlatformId) =>
     call<Account[]>('refresh_platform', { platform }),
@@ -59,6 +71,8 @@ export const backend = {
     call<Account[]>('add_account', { platform, method }),
   addAntigravityRefreshTokens: (input: string) =>
     call<RtImportResult>('add_antigravity_refresh_tokens', { input }),
+  addColabRefreshTokens: (input: string) =>
+    call<RtImportResult>('add_colab_refresh_tokens', { input }),
   startOauthLogin: (platform: PlatformId, openPicker: boolean) =>
     call<OAuthSession>('start_oauth_login', { platform, openPicker }),
   finishOauthLogin: (sessionId: string) =>

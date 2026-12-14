@@ -1,6 +1,7 @@
 //! Tauri 命令：多平台账号列表、刷新、切号、OAuth 登录、导入、代理与启动配置。
 
 use serde_json::Value;
+use tauri::Emitter;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +13,7 @@ use crate::model::{
     QuotaWindow, SwitchResult,
 };
 use crate::quota::ApiError;
-use crate::{cockpit, codex, cred, oauth, qoder, quota, stats, store, workbuddy};
+use crate::{cockpit, codex, colab, cred, oauth, qoder, quota, stats, store, workbuddy};
 
 pub fn normalize_proxy(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -88,6 +89,21 @@ fn current_email(platform: Platform) -> Option<String> {
             .ok()
             .flatten()
             .and_then(|value| workbuddy::extract_email(&value)),
+        Platform::Colab => {
+            let cur = colab::read_current().ok().flatten()?;
+            if let Some(email) = colab::extract_email(&cur) {
+                return Some(email);
+            }
+            let cur_rt = colab::refresh_token(&cur)?;
+            for email in store::list_emails(Platform::Colab) {
+                if let Some(saved) = store::load_credential(Platform::Colab, &email) {
+                    if colab::refresh_token(&saved).as_deref() == Some(cur_rt.as_str()) {
+                        return Some(email);
+                    }
+                }
+            }
+            None
+        }
     }
 }
 
@@ -102,11 +118,13 @@ fn load_all_accounts() -> Vec<Account> {
     let cx = current_email(Platform::Codex);
     let qd = current_email(Platform::Qoder);
     let wb = current_email(Platform::Workbuddy);
+    let cb = current_email(Platform::Colab);
     store::load_all(&[
         (Platform::Codex, cx.as_deref()),
         (Platform::Antigravity, ag.as_deref()),
         (Platform::Qoder, qd.as_deref()),
         (Platform::Workbuddy, wb.as_deref()),
+        (Platform::Colab, cb.as_deref()),
     ])
 }
 
@@ -309,6 +327,21 @@ async fn ensure_fresh(
                 }
             }
         }
+        Platform::Colab => {
+            if force || colab::is_expired(&credential) {
+                colab::refresh(client, &mut credential)
+                    .await
+                    .map_err(|err| match err {
+                        colab::ColabRefreshError::Rejected(m) => RefreshFailure::Auth(m),
+                        colab::ColabRefreshError::Network(m) => RefreshFailure::Network(m),
+                    })?;
+                store::save_credential(platform, email, &credential)
+                    .map_err(RefreshFailure::Network)?;
+                if is_active_account(platform, email) {
+                    let _ = colab::write_current(&credential);
+                }
+            }
+        }
     }
 
     Ok(credential)
@@ -393,6 +426,16 @@ async fn fetch_platform_quota(
                 no_plan: snapshot.no_plan,
             })
         }
+        Platform::Colab => {
+            let snapshot = colab::fetch_usage(client, credential).await?;
+            Ok(QuotaResult {
+                plan: snapshot.plan,
+                quotas: snapshot.quotas,
+                models: None,
+                avatar: snapshot.avatar,
+                no_plan: false,
+            })
+        }
     }
 }
 
@@ -465,6 +508,70 @@ async fn refresh_one(
     }
 }
 
+fn jitter_ms(min_ms: u64, max_ms: u64) -> u64 {
+    if max_ms <= min_ms {
+        return min_ms;
+    }
+    let mut b = [0u8; 8];
+    let rand = if getrandom::fill(&mut b).is_ok() {
+        u64::from_le_bytes(b)
+    } else {
+        model::now_ms() as u64
+    };
+    min_ms + (rand % (max_ms - min_ms + 1))
+}
+
+/// 后台错峰自动同步：不受窗口隐藏/托盘节流影响。
+/// 每批最多 3 个账号（如 7 个号分 3+3+1 三批），批内间隔 1.5-2.5s，批间错峰 30-40s，每轮间隔 ~5 分钟。
+pub fn spawn_auto_sync(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+
+        let platforms = [
+            Platform::Codex,
+            Platform::Antigravity,
+            Platform::Qoder,
+            Platform::Workbuddy,
+            Platform::Colab,
+        ];
+        const BATCH_SIZE: usize = 3;
+
+        loop {
+            let mut targets: Vec<(Platform, String)> = Vec::new();
+            for p in platforms {
+                for email in store::list_emails(p) {
+                    if let Some(q) = store::load_quota(p, &email) {
+                        if q.status == "expired" {
+                            continue;
+                        }
+                    }
+                    targets.push((p, email));
+                }
+            }
+
+            let total_batches = targets.chunks(BATCH_SIZE).len();
+            for (batch_idx, chunk) in targets.chunks(BATCH_SIZE).enumerate() {
+                for (i, (platform, email)) in chunk.iter().enumerate() {
+                    if let Ok(http) = account_client(*platform, email) {
+                        let _ = refresh_one(&http, *platform, email).await;
+                    }
+                    if i + 1 < chunk.len() {
+                        tokio::time::sleep(Duration::from_millis(jitter_ms(1500, 2500))).await;
+                    }
+                }
+
+                let _ = app.emit("accounts-updated", load_all_accounts());
+
+                if batch_idx + 1 < total_batches {
+                    tokio::time::sleep(Duration::from_millis(jitter_ms(30_000, 40_000))).await;
+                }
+            }
+
+            tokio::time::sleep(Duration::from_millis(jitter_ms(285_000, 315_000))).await;
+        }
+    });
+}
+
 #[tauri::command]
 pub fn list_accounts() -> Result<Vec<Account>, String> {
     Ok(load_all_accounts())
@@ -521,6 +628,13 @@ pub async fn import_current_platform(platform: Platform) -> Result<Vec<Account>,
                 .ok_or_else(|| "无法从 WorkBuddy 凭据中识别账号".to_string())?;
             (email, credential)
         }
+        Platform::Colab => {
+            let mut credential = colab::read_current()?
+                .ok_or_else(|| "没有找到本机 colab-cli 登录凭据".to_string())?;
+            let http = global_client()?;
+            let email = colab::hydrate_identity(&http, &mut credential).await?;
+            (email, credential)
+        }
     };
 
     store::save_credential(platform, &email, &credential)?;
@@ -534,6 +648,7 @@ pub async fn import_current_platform(platform: Platform) -> Result<Vec<Account>,
         }
         Platform::Qoder => qoder::extract_avatar(&credential),
         Platform::Workbuddy => workbuddy::extract_avatar(&credential),
+        Platform::Colab => colab::extract_avatar(&credential),
     };
     upsert_account_meta(platform, &email, default_avatar)?;
 
@@ -550,6 +665,229 @@ pub async fn import_current(platform: Option<String>) -> Result<Vec<Account>, St
         None => Platform::Antigravity,
     };
     import_current_platform(platform).await
+}
+
+#[tauri::command]
+pub async fn list_colab_runtimes() -> Result<Vec<model::ColabRuntime>, String> {
+    let emails = store::list_emails(Platform::Colab);
+    let mut all = Vec::new();
+    for email in emails {
+        if let Some(q) = store::load_quota(Platform::Colab, &email) {
+            if q.status == "expired" {
+                continue;
+            }
+        }
+        let Ok(http) = account_client(Platform::Colab, &email) else {
+            continue;
+        };
+        let mut cred = match ensure_fresh(&http, Platform::Colab, &email, false).await {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        let id = model::account_id(Platform::Colab, &email);
+        let mut res = colab::list_assignments(&http, &cred, &id, &email).await;
+        if matches!(res, Err(ApiError::Unauthorized(_))) {
+            if let Ok(fresh) = ensure_fresh(&http, Platform::Colab, &email, true).await {
+                cred = fresh;
+                res = colab::list_assignments(&http, &cred, &id, &email).await;
+            }
+        }
+        if let Ok(mut items) = res {
+            all.append(&mut items);
+        }
+    }
+    Ok(all)
+}
+
+#[tauri::command]
+pub async fn assign_colab_runtime(
+    id: String,
+    accelerator: String,
+    high_ram: bool,
+) -> Result<model::ColabAssignResult, String> {
+    let (platform, email) = model::parse_account_id(&id)?;
+    if platform != Platform::Colab {
+        return Err("仅 Colab 账号支持 GPU/TPU 分配".to_string());
+    }
+    let http = account_client(platform, &email)?;
+    let mut cred = match ensure_fresh(&http, platform, &email, false).await {
+        Ok(c) => c,
+        Err(RefreshFailure::Auth(err)) => {
+            mark_expired(platform, &email);
+            return Err(format!("{email}: {err}"));
+        }
+        Err(RefreshFailure::Network(err)) => return Err(format!("{email}: {err}")),
+    };
+
+    let mut res = colab::assign_runtime(&http, &cred, &id, &email, &accelerator, high_ram).await;
+    if matches!(res, Err(ApiError::Unauthorized(_))) {
+        match ensure_fresh(&http, platform, &email, true).await {
+            Ok(fresh) => {
+                cred = fresh;
+                res = colab::assign_runtime(&http, &cred, &id, &email, &accelerator, high_ram).await;
+            }
+            Err(RefreshFailure::Auth(err)) => {
+                mark_expired(platform, &email);
+                return Err(format!("{email}: {err}"));
+            }
+            Err(RefreshFailure::Network(err)) => return Err(format!("{email}: {err}")),
+        }
+    }
+
+    match res {
+        Ok(outcome) => {
+            if outcome.status == "assigned" {
+                let _ = refresh_one(&http, platform, &email).await;
+            }
+            Ok(outcome)
+        }
+        Err(ApiError::Unauthorized(err)) => {
+            mark_expired(platform, &email);
+            Err(format!("{email}: {err}"))
+        }
+        Err(err) => Err(format!("{email}: {}", err.into_message())),
+    }
+}
+
+#[tauri::command]
+pub async fn unassign_colab_runtime(id: String, endpoint: String) -> Result<(), String> {
+    let (platform, email) = model::parse_account_id(&id)?;
+    if platform != Platform::Colab {
+        return Err("仅 Colab 账号支持释放实例".to_string());
+    }
+    let http = account_client(platform, &email)?;
+    let mut cred = match ensure_fresh(&http, platform, &email, false).await {
+        Ok(c) => c,
+        Err(RefreshFailure::Auth(err)) => {
+            mark_expired(platform, &email);
+            return Err(format!("{email}: {err}"));
+        }
+        Err(RefreshFailure::Network(err)) => return Err(format!("{email}: {err}")),
+    };
+
+    let mut res = colab::unassign_runtime(&http, &cred, &endpoint).await;
+    if matches!(res, Err(ApiError::Unauthorized(_))) {
+        match ensure_fresh(&http, platform, &email, true).await {
+            Ok(fresh) => {
+                cred = fresh;
+                res = colab::unassign_runtime(&http, &cred, &endpoint).await;
+            }
+            Err(RefreshFailure::Auth(err)) => {
+                mark_expired(platform, &email);
+                return Err(format!("{email}: {err}"));
+            }
+            Err(RefreshFailure::Network(err)) => return Err(format!("{email}: {err}")),
+        }
+    }
+
+    match res {
+        Ok(()) => {
+            let _ = refresh_one(&http, platform, &email).await;
+            Ok(())
+        }
+        Err(ApiError::Unauthorized(err)) => {
+            mark_expired(platform, &email);
+            Err(format!("{email}: {err}"))
+        }
+        Err(err) => Err(format!("{email}: {}", err.into_message())),
+    }
+}
+
+#[tauri::command]
+pub async fn keepalive_colab_runtime(
+    id: String,
+    endpoint: String,
+) -> Result<model::ColabKeepaliveResult, String> {
+    let (platform, email) = model::parse_account_id(&id)?;
+    if platform != Platform::Colab {
+        return Err("仅 Colab 账号支持实例保活".to_string());
+    }
+    let http = account_client(platform, &email)?;
+    let mut cred = match ensure_fresh(&http, platform, &email, false).await {
+        Ok(c) => c,
+        Err(RefreshFailure::Auth(err)) => {
+            mark_expired(platform, &email);
+            return Err(format!("{email}: {err}"));
+        }
+        Err(RefreshFailure::Network(err)) => return Err(format!("{email}: {err}")),
+    };
+
+    let mut res = colab::keepalive_runtime(&http, &cred, &id, &email, &endpoint).await;
+    if matches!(res, Err(ApiError::Unauthorized(_))) {
+        match ensure_fresh(&http, platform, &email, true).await {
+            Ok(fresh) => {
+                cred = fresh;
+                res = colab::keepalive_runtime(&http, &cred, &id, &email, &endpoint).await;
+            }
+            Err(RefreshFailure::Auth(err)) => {
+                mark_expired(platform, &email);
+                return Err(format!("{email}: {err}"));
+            }
+            Err(RefreshFailure::Network(err)) => return Err(format!("{email}: {err}")),
+        }
+    }
+
+    match res {
+        Ok(outcome) => Ok(outcome),
+        Err(ApiError::Unauthorized(err)) => {
+            mark_expired(platform, &email);
+            Err(format!("{email}: {err}"))
+        }
+        Err(err) => Err(format!("{email}: {}", err.into_message())),
+    }
+}
+
+#[tauri::command]
+pub async fn checkin_workbuddy(id: String) -> Result<model::CheckinResult, String> {
+    let (platform, email) = model::parse_account_id(&id)?;
+    if platform != Platform::Workbuddy {
+        return Err("仅 WorkBuddy 账号支持每日签到".to_string());
+    }
+    let http = account_client(platform, &email)?;
+    let mut credential = match ensure_fresh(&http, platform, &email, false).await {
+        Ok(cred) => cred,
+        Err(RefreshFailure::Auth(err)) => {
+            mark_expired(platform, &email);
+            return Err(format!("{email}: {err}"));
+        }
+        Err(RefreshFailure::Network(err)) => return Err(format!("{email}: {err}")),
+    };
+
+    let mut result = workbuddy::daily_checkin(&http, &credential).await;
+    if matches!(result, Err(ApiError::Unauthorized(_))) {
+        match ensure_fresh(&http, platform, &email, true).await {
+            Ok(fresh) => {
+                credential = fresh;
+                result = workbuddy::daily_checkin(&http, &credential).await;
+            }
+            Err(RefreshFailure::Auth(err)) => {
+                mark_expired(platform, &email);
+                return Err(format!("{email}: {err}"));
+            }
+            Err(RefreshFailure::Network(err)) => return Err(format!("{email}: {err}")),
+        }
+    }
+
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(ApiError::Unauthorized(err)) => {
+            mark_expired(platform, &email);
+            return Err(format!("{email}: {err}"));
+        }
+        Err(err) => return Err(format!("{email}: {}", err.into_message())),
+    };
+
+    if !outcome.already_checked_in {
+        let _ = refresh_one(&http, platform, &email).await;
+    }
+
+    Ok(model::CheckinResult {
+        accounts: load_all_accounts(),
+        already_checked_in: outcome.already_checked_in,
+        message: outcome.message,
+        streak_days: outcome.streak_days,
+        reward_points: outcome.reward_points,
+    })
 }
 
 #[tauri::command]
@@ -626,6 +964,7 @@ pub async fn switch_account(id: String, auto_launch: Option<bool>) -> Result<Swi
         Platform::Codex => codex::write_current(&credential)?,
         Platform::Qoder => qoder::write_current(&credential)?,
         Platform::Workbuddy => workbuddy::write_current(&credential)?,
+        Platform::Colab => colab::write_current(&credential)?,
     }
 
     let launched = match launch_plan {
@@ -761,6 +1100,7 @@ async fn save_logged_in_account_with_avatar(
         }
         Platform::Qoder => qoder::extract_avatar(&credential),
         Platform::Workbuddy => workbuddy::extract_avatar(&credential),
+        Platform::Colab => colab::extract_avatar(&credential),
     };
     upsert_account_meta(platform, &email, default_avatar)?;
     if is_active_account(platform, &email) {
@@ -776,6 +1116,9 @@ async fn save_logged_in_account_with_avatar(
             }
             Platform::Workbuddy => {
                 let _ = workbuddy::write_current(&credential);
+            }
+            Platform::Colab => {
+                let _ = colab::write_current(&credential);
             }
         }
     }
@@ -853,12 +1196,64 @@ pub async fn add_antigravity_refresh_tokens(input: String) -> Result<RtImportRes
     })
 }
 
+#[tauri::command]
+pub async fn add_colab_refresh_tokens(input: String) -> Result<RtImportResult, String> {
+    let entries = oauth::parse_rt_import_input(&input)?;
+    let global_http = global_client()?;
+
+    let mut imported = Vec::new();
+    let mut failed = Vec::new();
+
+    for (idx, entry) in entries.into_iter().enumerate() {
+        let http = entry
+            .email
+            .as_deref()
+            .and_then(|email| account_client(Platform::Colab, email).ok())
+            .unwrap_or_else(|| global_http.clone());
+
+        let label = entry
+            .email
+            .clone()
+            .unwrap_or_else(|| format!("Token #{}", idx + 1));
+
+        match colab::import_refresh_token(&http, &entry.refresh_token).await {
+            Ok((email, credential)) => {
+                let avatar = colab::extract_avatar(&credential);
+                match save_logged_in_account_with_avatar(
+                    &http,
+                    Platform::Colab,
+                    email.clone(),
+                    credential,
+                    avatar,
+                )
+                .await
+                {
+                    Ok(_) => imported.push(email),
+                    Err(err) => failed.push(RtImportFailure { label: email, error: err }),
+                }
+            }
+            Err(err) => failed.push(RtImportFailure { label, error: err }),
+        }
+    }
+
+    Ok(RtImportResult {
+        accounts: load_all_accounts(),
+        imported,
+        failed,
+    })
+}
+
 async fn login_and_save(http: &reqwest::Client, platform: Platform) -> Result<Vec<Account>, String> {
     let (email, credential) = match platform {
         Platform::Antigravity => oauth::login_antigravity(http).await?,
         Platform::Codex => oauth::login_codex(http).await?,
         Platform::Qoder => qoder::login_oauth(http).await?,
         Platform::Workbuddy => workbuddy::login_oauth(http).await?,
+        Platform::Colab => {
+            let prep = colab::prepare_oauth(http).await?;
+            open_oauth_url(prep.auth_url.clone())?;
+            prep.wait.await?
+        }
     };
     save_logged_in_account(http, platform, email, credential).await
 }
@@ -918,6 +1313,7 @@ pub async fn start_oauth_login(
         Platform::Codex => oauth::prepare_codex(&http).await?,
         Platform::Qoder => qoder::prepare_oauth(&http).await?,
         Platform::Workbuddy => workbuddy::prepare_oauth(&http).await?,
+        Platform::Colab => colab::prepare_oauth(&http).await?,
     };
 
     let auth_url = prep.auth_url;
@@ -1079,6 +1475,8 @@ pub fn save_app_config(app: tauri::AppHandle, mut config: AppConfig) -> Result<A
     config.qoder.args = config.qoder.args.trim().to_string();
     config.workbuddy.path = config.workbuddy.path.trim().to_string();
     config.workbuddy.args = config.workbuddy.args.trim().to_string();
+    config.colab.path = config.colab.path.trim().to_string();
+    config.colab.args = config.colab.args.trim().to_string();
     crate::autostart::sync(config.autostart)?;
     crate::tray::sync(&app, config.tray_enabled)?;
     store::save_config(&config)?;
@@ -1211,6 +1609,7 @@ fn client_executables(platform: Platform) -> Vec<PathBuf> {
         Platform::Workbuddy => {
             paths.extend(workbuddy::find_executables());
         }
+        Platform::Colab => {}
     }
     paths
 }
@@ -1221,6 +1620,7 @@ fn client_images(platform: Platform) -> &'static [&'static str] {
         Platform::Codex => &["Codex.exe"],
         Platform::Qoder => &["Qoder.exe", "Qoder CN.exe", "qodercli.exe", "qoderclicn.exe"],
         Platform::Workbuddy => &["WorkBuddy.exe", "WorkBuddy-app.exe"],
+        Platform::Colab => &["colab.exe"],
     }
 }
 
@@ -1304,6 +1704,7 @@ fn prepare_launch(platform: Platform) -> Result<(Option<PathBuf>, Vec<String>), 
         Platform::Codex => &cfg.codex,
         Platform::Qoder => &cfg.qoder,
         Platform::Workbuddy => &cfg.workbuddy,
+        Platform::Colab => &cfg.colab,
     };
 
     let custom_path = launch_cfg.path.trim();

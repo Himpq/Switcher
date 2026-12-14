@@ -1,4 +1,4 @@
-export type PlatformId = 'codex' | 'antigravity' | 'qoder' | 'workbuddy'
+export type PlatformId = 'codex' | 'antigravity' | 'qoder' | 'workbuddy' | 'colab'
 
 export type AccountStatus = 'ok' | 'expired' | 'no_plan'
 
@@ -52,6 +52,7 @@ export interface AppConfig {
   codex: PlatformLaunchConfig
   qoder: PlatformLaunchConfig
   workbuddy: PlatformLaunchConfig
+  colab: PlatformLaunchConfig
 }
 
 export interface PlatformMeta {
@@ -81,6 +82,38 @@ export interface AccountNote {
 export interface OAuthSession {
   sessionId: string
   authUrl: string
+}
+
+export interface ColabRuntime {
+  accountId: string
+  email: string
+  endpoint: string
+  accelerator: string
+  variant: string
+  shape: string
+  url?: string
+}
+
+export interface ColabAssignResult {
+  status: 'assigned' | 'busy' | 'limit' | 'error'
+  message: string
+  runtime?: ColabRuntime
+}
+
+export interface ColabKeepaliveResult {
+  alive: boolean
+  message: string
+  balance?: number
+  rate?: number
+  runtime?: ColabRuntime
+}
+
+export interface CheckinResult {
+  accounts: Account[]
+  alreadyCheckedIn: boolean
+  message: string
+  streakDays?: number
+  rewardPoints?: number
 }
 
 export interface TokenTotals {

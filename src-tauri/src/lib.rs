@@ -1,6 +1,7 @@
 mod autostart;
 mod cockpit;
 mod codex;
+mod colab;
 mod commands;
 mod cred;
 mod model;
@@ -143,6 +144,7 @@ pub fn run() {
         }))
         .setup(|app| {
             single_instance::spawn_listener(app.handle().clone());
+            commands::spawn_auto_sync(app.handle().clone());
             if store::load_config().tray_enabled {
                 let _ = tray::sync(app.handle(), true);
             }
@@ -198,6 +200,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_accounts,
+            commands::list_colab_runtimes,
+            commands::assign_colab_runtime,
+            commands::unassign_colab_runtime,
+            commands::keepalive_colab_runtime,
+            commands::checkin_workbuddy,
             commands::refresh_account,
             commands::refresh_platform,
             commands::switch_account,
@@ -212,6 +219,7 @@ pub fn run() {
             commands::reauth_account,
             commands::add_account,
             commands::add_antigravity_refresh_tokens,
+            commands::add_colab_refresh_tokens,
             commands::start_oauth_login,
             commands::finish_oauth_login,
             commands::cancel_oauth_login,

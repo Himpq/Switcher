@@ -10,9 +10,9 @@ import { backend, isTauri } from '../services/backend'
  * - Tauri 里：所有操作走 Rust 后端（真实凭据 / 配额）。
  * - 浏览器里：保留原来的 mock 演示，方便单独调 UI。
  */
-const ALL_PLATFORMS: PlatformId[] = ['codex', 'antigravity', 'qoder', 'workbuddy']
+const ALL_PLATFORMS: PlatformId[] = ['codex', 'antigravity', 'qoder', 'workbuddy', 'colab']
 
-export type CardAction = 'switch' | 'launch' | 'refresh' | 'reauth'
+export type CardAction = 'switch' | 'launch' | 'refresh' | 'reauth' | 'checkin'
 
 const accounts = reactive<Account[]>([])
 const busyActions = reactive<Record<string, CardAction>>({})
@@ -20,13 +20,15 @@ const refreshingPlatforms = reactive<Record<PlatformId, boolean>>({
   codex: false,
   antigravity: false,
   qoder: false,
-  workbuddy: false
+  workbuddy: false,
+  colab: false
 })
 const lastSync = ref<Record<PlatformId, number>>({
   codex: Date.now(),
   antigravity: Date.now(),
   qoder: Date.now(),
-  workbuddy: Date.now()
+  workbuddy: Date.now(),
+  colab: Date.now()
 })
 const ready = ref(false)
 
@@ -85,27 +87,22 @@ function applyAccounts(list: Account[]) {
 }
 
 let starting: Promise<void> | null = null
-let autoRefreshing = false
+let syncListenerBound = false
 
-function startAutoRefresh() {
-  if (!isTauri) return
-  setInterval(async () => {
-    if (autoRefreshing) return
-    autoRefreshing = true
-    try {
-      for (const platform of ALL_PLATFORMS) {
-        if (!accounts.some((a) => a.platform === platform)) continue
-        try {
-          applyAccounts(await backend.refreshPlatform(platform))
-          lastSync.value[platform] = Date.now()
-        } catch {
-          /* 后台静默刷新失败不打扰用户 */
-        }
+async function startAutoRefresh() {
+  if (!isTauri || syncListenerBound) return
+  syncListenerBound = true
+  try {
+    const { listen } = await import('@tauri-apps/api/event')
+    await listen<Account[]>('accounts-updated', (event) => {
+      if (Array.isArray(event.payload)) {
+        applyAccounts(event.payload)
       }
-    } finally {
-      autoRefreshing = false
-    }
-  }, 5 * 60_000)
+    })
+  } catch (error) {
+    syncListenerBound = false
+    console.error('[switcher] 绑定后台同步事件失败', error)
+  }
 }
 
 /** 应用启动时拉一次真实账号列表（只执行一次）。 */
@@ -214,6 +211,27 @@ export function useAccounts() {
         push(`已启动 ${platformMeta(target.platform).client}`)
       } catch (error) {
         push(`启动失败：${message(error)}`)
+      }
+    })
+  }
+
+  async function checkinAccount(id: string) {
+    const target = find(id)
+    if (!target || target.platform !== 'workbuddy' || target.status === 'expired') return
+
+    await withAccountBusy(id, 'checkin', async () => {
+      if (!isTauri) {
+        await delay(420)
+        push('签到成功（演示）')
+        return
+      }
+
+      try {
+        const res = await backend.checkinWorkbuddy(id)
+        applyAccounts(res.accounts)
+        push(res.message)
+      } catch (error) {
+        push(`签到失败：${message(error)}`)
       }
     })
   }
@@ -479,6 +497,40 @@ export function useAccounts() {
     }
   }
 
+  async function addColabRefreshTokens(
+    input: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!isTauri) {
+      await delay(600)
+      addDemoAccount('colab')
+      return { ok: true }
+    }
+
+    try {
+      const res = await backend.addColabRefreshTokens(input)
+      applyAccounts(res.accounts)
+      lastSync.value.colab = Date.now()
+
+      if (res.imported.length > 0 && res.failed.length === 0) {
+        push(
+          res.imported.length === 1
+            ? `已登录 ${res.imported[0]}`
+            : `已登录 ${res.imported.length} 个 Colab 账号`
+        )
+        return { ok: true }
+      }
+
+      const detail = res.failed.map((f) => `${f.label}: ${f.error}`).join('\n')
+      if (res.imported.length > 0) {
+        push(`成功导入 ${res.imported.length} 个，失败 ${res.failed.length} 个`)
+        return { ok: false, error: detail }
+      }
+      return { ok: false, error: detail || '未导入任何账号' }
+    } catch (error) {
+      return { ok: false, error: message(error) }
+    }
+  }
+
   async function startOauthLogin(platform: PlatformId, openPicker: boolean) {
     if (!isTauri) {
       return {
@@ -563,6 +615,7 @@ export function useAccounts() {
     byPlatform,
     switchAccount,
     launchAccount,
+    checkinAccount,
     refreshAccount,
     refreshPlatform,
     renameAccount,
@@ -572,6 +625,7 @@ export function useAccounts() {
     reauthAccount,
     addAccount,
     addAntigravityRefreshTokens,
+    addColabRefreshTokens,
     startOauthLogin,
     finishOauthLogin,
     cancelOauthLogin,

@@ -3,6 +3,9 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppIcon from './AppIcon.vue'
 import AppModal from './AppModal.vue'
 import AccountCard from './AccountCard.vue'
+import ColabComputePanel from './ColabComputePanel.vue'
+import ColabLifePanel from './ColabLifePanel.vue'
+import { useColabWorkspace } from '../composables/useColabWorkspace'
 import { platformMeta } from '../data/mock'
 import { useAccounts } from '../composables/useAccounts'
 import { PRIVACY_ITEMS, usePrivacy } from '../composables/usePrivacy'
@@ -23,6 +26,7 @@ const {
   byPlatform,
   switchAccount,
   launchAccount,
+  checkinAccount,
   refreshAccount,
   refreshPlatform,
   renameAccount,
@@ -32,6 +36,7 @@ const {
   reauthAccount,
   addAccount,
   addAntigravityRefreshTokens,
+  addColabRefreshTokens,
   startOauthLogin,
   finishOauthLogin,
   cancelOauthLogin,
@@ -63,6 +68,10 @@ onMounted(() => {
 })
 
 const meta = computed(() => platformMeta(props.platformId))
+const colabTab = ref<'accounts' | 'compute' | 'life'>('accounts')
+const isComputeView = computed(() => props.platformId === 'colab' && colabTab.value === 'compute')
+const isLifeView = computed(() => props.platformId === 'colab' && colabTab.value === 'life')
+const { activeKeepaliveCount } = useColabWorkspace()
 const list = computed(() => byPlatform(props.platformId))
 const refreshingAll = computed(() => refreshingPlatforms[props.platformId])
 
@@ -167,7 +176,10 @@ async function onSubmitRt() {
   adding.value = 'rt'
   rtError.value = ''
   try {
-    const res = await addAntigravityRefreshTokens(rtInput.value)
+    const res =
+      props.platformId === 'colab'
+        ? await addColabRefreshTokens(rtInput.value)
+        : await addAntigravityRefreshTokens(rtInput.value)
     if (res.ok) {
       await closeAddModal()
     } else if (res.error) {
@@ -190,8 +202,35 @@ onBeforeUnmount(() => {
 <template>
   <div class="page">
     <header class="head">
-      <h1 class="mono">{{ meta.name.toUpperCase() }}</h1>
-      <span class="count mono">{{ list.length }}</span>
+      <div v-if="platformId === 'colab'" class="head-tabs">
+        <button
+          class="head-tab mono"
+          :class="{ active: colabTab === 'accounts' }"
+          @click="colabTab = 'accounts'"
+        >
+          <span>COLAB</span>
+          <span class="count mono">{{ list.length }}</span>
+        </button>
+        <button
+          class="head-tab mono"
+          :class="{ active: colabTab === 'compute' }"
+          @click="colabTab = 'compute'"
+        >
+          <span>COMPUTE</span>
+        </button>
+        <button
+          class="head-tab mono"
+          :class="{ active: colabTab === 'life' }"
+          @click="colabTab = 'life'"
+        >
+          <span>LIFE</span>
+          <span v-if="activeKeepaliveCount > 0" class="tab-dot" />
+        </button>
+      </div>
+      <template v-else>
+        <h1 class="mono">{{ meta.name.toUpperCase() }}</h1>
+        <span class="count mono">{{ list.length }}</span>
+      </template>
       <span class="spacer" />
       <div ref="privacyWrapRef" class="privacy-wrap">
         <button
@@ -239,7 +278,10 @@ onBeforeUnmount(() => {
       </button>
     </header>
 
-    <div class="list">
+    <ColabComputePanel v-if="isComputeView" :accounts="sorted" />
+    <ColabLifePanel v-else-if="isLifeView" />
+
+    <div v-else class="list">
       <AccountCard
         v-for="acc in sorted"
         :key="acc.id"
@@ -248,6 +290,7 @@ onBeforeUnmount(() => {
         :busy="busyOf(acc)"
         @switch="switchAccount"
         @launch="launchAccount"
+        @checkin="checkinAccount"
         @refresh="refreshAccount"
         @reauth="reauthAccount"
         @rename="renameAccount"
@@ -360,7 +403,7 @@ onBeforeUnmount(() => {
         </div>
 
         <button
-          v-if="platformId === 'antigravity'"
+          v-if="platformId === 'antigravity' || platformId === 'colab'"
           class="method"
           :disabled="adding !== null"
           @click="openRtMode"
@@ -438,6 +481,55 @@ h1 {
 
 .sep {
   color: var(--text-3);
+}
+
+.head-tabs {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 100%;
+}
+
+.head-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 100%;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.head-tab:hover {
+  color: var(--text-2);
+}
+
+.head-tab.active {
+  color: var(--text);
+}
+
+.head-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--current);
+}
+
+.tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--current);
 }
 
 /* 账号卡片横向排开，排满一行后向下换行；窗口变高只是多出几行，卡片不会被拉长 */

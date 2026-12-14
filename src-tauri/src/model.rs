@@ -9,6 +9,7 @@ pub enum Platform {
     Codex,
     Qoder,
     Workbuddy,
+    Colab,
 }
 
 impl Platform {
@@ -18,6 +19,7 @@ impl Platform {
             "codex" => Ok(Platform::Codex),
             "qoder" => Ok(Platform::Qoder),
             "workbuddy" | "wb" => Ok(Platform::Workbuddy),
+            "colab" | "google-colab" => Ok(Platform::Colab),
             other => Err(format!("不支持的平台: {other}")),
         }
     }
@@ -28,6 +30,7 @@ impl Platform {
             Platform::Codex => "codex",
             Platform::Qoder => "qoder",
             Platform::Workbuddy => "workbuddy",
+            Platform::Colab => "colab",
         }
     }
 
@@ -37,8 +40,56 @@ impl Platform {
             Platform::Codex => "ChatGPT",
             Platform::Qoder => "Free",
             Platform::Workbuddy => "Free",
+            Platform::Colab => "Free",
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColabRuntime {
+    pub account_id: String,
+    pub email: String,
+    pub endpoint: String,
+    pub accelerator: String,
+    pub variant: String,
+    pub shape: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColabAssignResult {
+    pub status: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<ColabRuntime>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColabKeepaliveResult {
+    pub alive: bool,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<ColabRuntime>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckinResult {
+    pub accounts: Vec<Account>,
+    pub already_checked_in: bool,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streak_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reward_points: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,6 +189,8 @@ pub struct AppConfig {
     pub qoder: PlatformLaunchConfig,
     #[serde(default)]
     pub workbuddy: PlatformLaunchConfig,
+    #[serde(default)]
+    pub colab: PlatformLaunchConfig,
 }
 
 pub const MIN_WINDOW_WIDTH: f64 = 340.0;
